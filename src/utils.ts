@@ -5,7 +5,7 @@ export function calculateProgress(project: Proyecto): number {
   const data = project.stepsData;
   let filled = 0;
 
-  if (data.requirementName && data.requestingArea && data.responsiblePerson && data.objective) filled++;
+  if (data.requirementName && data.requestingArea && data.responsiblePersonId && data.objective) filled++;
   if (data.currentSituation || data.existingProblem || data.expectedOutcome) filled++;
   if (data.businessFlow && data.businessFlow.nodes && data.businessFlow.nodes.length > 0) filled++;
   if (data.attachments && data.attachments.length > 0) filled++;

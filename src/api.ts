@@ -3,17 +3,40 @@
  * En desarrollo, Vite hace proxy de /api y /media hacia http://localhost:8000.
  */
 import {
-  Attachment, CalendarEvento, CatalogArea, CatalogUser, MeResponse, ProcessEdge, ProcessNode, Proyecto,
-  ProyectoSimilar, Solicitud, StepsData
+  Attachment, CalendarEvento, CatalogArea, CatalogUser, EventoPayload, MeResponse, ProcessEdge, ProcessNode,
+  Proyecto, ProyectoSimilar, Solicitud, StepsData
 } from "./types";
 
 const API_BASE = "/api";
 
-interface Paginated<T> {
+export interface Paginated<T> {
   count: number;
   next: string | null;
   previous: string | null;
   results: T[];
+}
+
+export interface ListParams {
+  search?: string;
+  area?: string;
+  priority?: string;
+  status?: string;
+  mine?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+function buildQuery(params: ListParams = {}): string {
+  const usp = new URLSearchParams();
+  if (params.search) usp.set("search", params.search);
+  if (params.area) usp.set("area", params.area);
+  if (params.priority) usp.set("priority", params.priority);
+  if (params.status) usp.set("status", params.status);
+  if (params.mine) usp.set("mine", "true");
+  if (params.limit != null) usp.set("limit", String(params.limit));
+  if (params.offset != null) usp.set("offset", String(params.offset));
+  const qs = usp.toString();
+  return qs ? `?${qs}` : "";
 }
 
 function getCookie(name: string): string | null {
@@ -72,8 +95,8 @@ function uploadFile<T>(path: string, file: File): Promise<T> {
 export interface NuevaSolicitudPayload {
   name: string;
   area: string;
-  businessOwner: string;
-  requestLeader: string;
+  businessOwnerId: string | null;
+  requestLeaderId: string | null;
   priority: Solicitud["priority"];
   objective: string;
   problemDescription: string;
@@ -87,7 +110,8 @@ export const api = {
     colaboradores: () => listAll<CatalogUser>("/colaboradores/"),
   },
   solicitudes: {
-    list: (search = "") => listAll<Solicitud>(`/solicitudes/${search ? `?search=${encodeURIComponent(search)}` : ""}`),
+    list: (params: ListParams = {}) => request<Paginated<Solicitud>>(`/solicitudes/${buildQuery(params)}`),
+    dashboard: () => request<{ pendientes: number }>("/solicitudes/dashboard/"),
     create: (payload: NuevaSolicitudPayload) =>
       request<Solicitud>("/solicitudes/", { method: "POST", body: JSON.stringify(payload) }),
     convertir: (id: string) => request<Proyecto>(`/solicitudes/${id}/convertir/`, { method: "POST" }),
@@ -96,7 +120,11 @@ export const api = {
       request<ProyectoSimilar[]>("/solicitudes/similares/", { method: "POST", body: JSON.stringify(borrador) }),
   },
   proyectos: {
-    list: (search = "") => listAll<Proyecto>(`/proyectos/${search ? `?search=${encodeURIComponent(search)}` : ""}`),
+    list: (params: ListParams = {}) => request<Paginated<Proyecto>>(`/proyectos/${buildQuery(params)}`),
+    dashboard: () =>
+      request<{ totalProyectos: number; totalDespachado: number; lastWorkedProject: Proyecto | null }>(
+        "/proyectos/dashboard/"
+      ),
     get: (id: string) => request<Proyecto>(`/proyectos/${id}/`),
     updateStepsData: (id: string, stepsData: StepsData) =>
       request<Proyecto>(`/proyectos/${id}/`, { method: "PATCH", body: JSON.stringify({ stepsData }) }),
@@ -106,6 +134,7 @@ export const api = {
       request<{ prompt: string }>(`/proyectos/${id}/prompt/?perfil=${encodeURIComponent(perfil)}`).then((r) => r.prompt),
     exportarContextoUrl: (id: string) => `${API_BASE}/proyectos/${id}/exportar-contexto/`,
     contextPackUrl: (id: string) => `${API_BASE}/proyectos/${id}/context-pack/`,
+    documentoPdfUrl: (id: string) => `${API_BASE}/proyectos/${id}/documento-pdf/`,
     generarIA: (id: string, tipo: string) =>
       request<{ markdown: string }>(`/proyectos/${id}/generar-ia/`, {
         method: "POST",
@@ -128,6 +157,11 @@ export const api = {
     me: () => request<MeResponse>("/auth/me/"),
     logout: () => request<void>("/auth/logout/", { method: "POST" }),
     calendarEventos: () => request<CalendarEvento[]>("/auth/calendar/eventos/"),
+    crearEvento: (payload: EventoPayload) =>
+      request<CalendarEvento>("/auth/calendar/eventos/", { method: "POST", body: JSON.stringify(payload) }),
+    editarEvento: (id: string, payload: Partial<EventoPayload>) =>
+      request<CalendarEvento>(`/auth/calendar/eventos/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+    eliminarEvento: (id: string) => request<void>(`/auth/calendar/eventos/${id}/`, { method: "DELETE" }),
     loginUrl: `${API_BASE}/auth/google/login/`,
   },
 };

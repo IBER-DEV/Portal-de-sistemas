@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -8,6 +9,11 @@ from . import ai_generation, services
 from .ai_client import GeminiError
 from .models import Adjunto, Proyecto, Solicitud
 from .serializers import AdjuntoSerializer, ProyectoSerializer, SolicitudSerializer
+
+
+def _colaborador_autenticado(request):
+    """El Colaborador ligado al usuario logueado, o None (p.ej. superusuario sin GoogleProfile)."""
+    return getattr(getattr(request.user, "google_profile", None), "colaborador", None)
 
 
 ALLOWED_ADJUNTO_EXTENSIONS = {
@@ -42,14 +48,28 @@ class SolicitudViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        search = self.request.query_params.get("search")
+        params = self.request.query_params
+        search = params.get("search")
         if search:
             qs = qs.filter(name__icontains=search) | qs.filter(code__icontains=search) | qs.filter(objective__icontains=search)
+        if params.get("area"):
+            qs = qs.filter(area=params["area"])
+        if params.get("priority"):
+            qs = qs.filter(priority=params["priority"])
+        if params.get("status"):
+            qs = qs.filter(status=params["status"])
+        if params.get("mine") in ("true", "1"):
+            colaborador = _colaborador_autenticado(self.request)
+            qs = qs.filter(Q(business_owner=colaborador) | Q(request_leader=colaborador)) if colaborador else qs.none()
         return qs
 
     @action(detail=True, methods=["post"], parser_classes=[MultiPartParser, FormParser])
     def adjuntos(self, request, pk=None):
         return _upload_adjunto(request, self.get_object())
+
+    @action(detail=False, methods=["get"], url_path="dashboard")
+    def dashboard(self, request):
+        return Response({"pendientes": Solicitud.objects.filter(status="Pendiente").count()})
 
     @action(detail=False, methods=["post"])
     def similares(self, request):
@@ -110,19 +130,60 @@ class ProyectoViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        search = self.request.query_params.get("search")
+        params = self.request.query_params
+        search = params.get("search")
         if search:
             qs = qs.filter(name__icontains=search) | qs.filter(code__icontains=search) | qs.filter(requesting_area__icontains=search)
+        if params.get("area"):
+            qs = qs.filter(requesting_area=params["area"])
+        if params.get("priority"):
+            qs = qs.filter(priority=params["priority"])
+        if params.get("mine") in ("true", "1"):
+            colaborador = _colaborador_autenticado(self.request)
+            qs = qs.filter(responsible_person=colaborador) if colaborador else qs.none()
         return qs
 
     @action(detail=True, methods=["post"], parser_classes=[MultiPartParser, FormParser])
     def adjuntos(self, request, pk=None):
         return _upload_adjunto(request, self.get_object())
 
+    @action(detail=False, methods=["get"], url_path="dashboard")
+    def dashboard(self, request):
+        total_proyectos = Proyecto.objects.count()
+
+        # Traer solo las 4 columnas necesarias (sin hidratar filas completas ni
+        # serializers) para no pagar el costo de cargar cada Proyecto entero
+        # solo para contar cuántos están "despachados".
+        despachados = 0
+        for fila in Proyecto.objects.values("name", "objective", "current_situation", "business_flow"):
+            flujo = fila["business_flow"] or {}
+            if fila["name"] and fila["objective"] and fila["current_situation"] and flujo.get("nodes"):
+                despachados += 1
+
+        ultimo = Proyecto.objects.order_by("-date_modified").first()
+        return Response(
+            {
+                "totalProyectos": total_proyectos,
+                "totalDespachado": despachados,
+                "lastWorkedProject": ProyectoSerializer(ultimo, context={"request": request}).data if ultimo else None,
+            }
+        )
+
     @action(detail=True, methods=["get"])
     def documento(self, request, pk=None):
         proyecto = self.get_object()
         return Response({"markdown": services.generar_documento_markdown(proyecto, request=request)})
+
+    @action(detail=True, methods=["get"], url_path="documento-pdf")
+    def documento_pdf(self, request, pk=None):
+        proyecto = self.get_object()
+        try:
+            contenido = services.generar_documento_pdf(proyecto, request=request)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        response = HttpResponse(contenido, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="requirements-{proyecto.code}.pdf"'
+        return response
 
     @action(detail=True, methods=["get"])
     def prompt(self, request, pk=None):

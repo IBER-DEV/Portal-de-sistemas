@@ -27,9 +27,12 @@ class Command(BaseCommand):
             ("Diana Rincon", "diana.rincon@tecnoglass.com", "Analista Funcional", "Sistemas"),
             ("Luis Martinez", "luis.martinez@tecnoglass.com", "Usuario Clave (Key User)", "Logística"),
             ("Marta Gomez", "marta.gomez@tecnoglass.com", "Director de Sistemas", "Sistemas"),
+            ("Andrés Holguín", "andres.holguin@tecnoglass.com", "Jefe de Producción", "Producción"),
+            ("Mónica Vargas", "monica.vargas@tecnoglass.com", "Analista de Talento Humano", "Talento Humano"),
         ]
+        colaborador_objs = {}
         for name, email, role, area_name in colaboradores:
-            Colaborador.objects.get_or_create(
+            colaborador_objs[name], _ = Colaborador.objects.get_or_create(
                 email=email, defaults={"name": name, "role": role, "area": area_objs[area_name]}
             )
 
@@ -40,8 +43,8 @@ class Command(BaseCommand):
         sol_merma = Solicitud.objects.create(
             name="Control de Merma en Hornos de Templado",
             area="Producción",
-            business_owner="Andrés Holguín",
-            request_leader="Andrés Holguín",
+            business_owner=colaborador_objs["Andrés Holguín"],
+            request_leader=colaborador_objs["Andrés Holguín"],
             priority="Crítica",
             objective="Registrar la merma de vidrio crudo que ingresa a los hornos de templado en tiempo real para optimizar la eficiencia del material.",
             problem_description="La merma se calcula de manera mensual de forma manual, lo que impide tomar medidas correctivas inmediatas ante fallas repetitivas en la calibración de los hornos.",
@@ -52,8 +55,8 @@ class Command(BaseCommand):
         Solicitud.objects.create(
             name="Sistema de Registro de Contratistas",
             area="Talento Humano",
-            business_owner="Mónica Vargas",
-            request_leader="Mónica Vargas",
+            business_owner=colaborador_objs["Mónica Vargas"],
+            request_leader=colaborador_objs["Mónica Vargas"],
             priority="Media",
             objective="Digitalizar el control de ingreso, afiliaciones de seguridad social y autorizaciones de contratistas externos que realizan labores dentro de la planta industrial.",
             problem_description="La portería recibe carpetas físicas de documentos que deben ser verificados manualmente uno por uno, generando demoras de hasta 30 minutos por persona en las horas pico.",
@@ -65,7 +68,7 @@ class Command(BaseCommand):
             name="Portal de Despachos Alusina",
             status="Borrador",
             requesting_area="Logística",
-            responsible_person="Luis Martinez",
+            responsible_person=colaborador_objs["Luis Martinez"],
             priority="Alta",
             objective="Estandarizar y automatizar el agendamiento y despacho de camiones con producto terminado (vidrio y aluminio) hacia las obras, reduciendo tiempos de espera en báscula.",
             current_situation="El coordinador de Tecnoglass envía un correo con la lista de despachos del día siguiente a la empresa transportadora.",
@@ -109,7 +112,7 @@ class Command(BaseCommand):
             name="Control de Merma en Hornos de Templado",
             status="Borrador",
             requesting_area="Producción",
-            responsible_person="Andrés Holguín",
+            responsible_person=colaborador_objs["Andrés Holguín"],
             priority="Crítica",
             objective=sol_merma.objective,
             current_situation="La merma de vidrio crudo se calcula manualmente al final de cada mes sin trazabilidad inmediata.",

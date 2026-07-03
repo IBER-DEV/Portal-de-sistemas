@@ -1,45 +1,51 @@
 import { useMemo, useState, useEffect } from "react";
 import { api } from "../api";
-import { Proyecto, Solicitud, CalendarEvento } from "../types";
+import { Proyecto, CalendarEvento, EventoPayload } from "../types";
 import { calculateProgress } from "../utils";
 import {
-  FileText, Clock, ArrowRight, PlusCircle, CheckCircle, Loader2, AlertTriangle, MapPin, Video, RefreshCw
+  FileText, Clock, ArrowRight, PlusCircle, CheckCircle, Loader2, AlertTriangle, MapPin, Video, RefreshCw,
+  Plus, Pencil, Trash2, X
 } from "lucide-react";
 
+const EVENTO_VACIO: EventoPayload = { title: "", start: "", end: "", description: "", location: "" };
+
 interface DashboardProps {
-  projects: Proyecto[];
-  solicitudes: Solicitud[];
   onSelectProject: (projectId: string) => void;
   onNavigateToTab: (tab: string) => void;
   onNewRequest: () => void;
 }
 
-export default function Dashboard({ 
-  projects, 
-  solicitudes, 
-  onSelectProject, 
+export default function Dashboard({
+  onSelectProject,
   onNavigateToTab,
-  onNewRequest 
+  onNewRequest
 }: DashboardProps) {
-  
-  // Compute metrics
-  const metrics = useMemo(() => {
-    const total = projects.length;
-    const solicitudesPendientes = solicitudes.filter(s => s.status === "Pendiente").length;
-    const totalDespachado = projects.filter(p => {
-      const data = p.stepsData;
-      return data.requirementName && data.objective && data.currentSituation && data.businessFlow.nodes.length > 0;
-    }).length;
 
-    return { total, solicitudesPendientes, totalDespachado };
-  }, [projects, solicitudes]);
+  // Métricas y "último proyecto trabajado": antes se calculaban recorriendo
+  // los arreglos completos de Solicitud/Proyecto ya cargados en memoria; ahora
+  // vienen de dos endpoints de resumen que cuentan del lado del servidor, sin
+  // traer toda la tabla al navegador.
+  const [metrics, setMetrics] = useState({ total: 0, solicitudesPendientes: 0, totalDespachado: 0 });
+  const [lastWorkedProject, setLastWorkedProject] = useState<Proyecto | null>(null);
 
-  const lastWorkedProject = useMemo(() => {
-    if (projects.length === 0) return null;
-    return [...projects].sort((a, b) => 
-      new Date(b.dateModified).getTime() - new Date(a.dateModified).getTime()
-    )[0];
-  }, [projects]);
+  useEffect(() => {
+    (async () => {
+      try {
+        const [proyectosResumen, solicitudesResumen] = await Promise.all([
+          api.proyectos.dashboard(),
+          api.solicitudes.dashboard(),
+        ]);
+        setMetrics({
+          total: proyectosResumen.totalProyectos,
+          solicitudesPendientes: solicitudesResumen.pendientes,
+          totalDespachado: proyectosResumen.totalDespachado,
+        });
+        setLastWorkedProject(proyectosResumen.lastWorkedProject);
+      } catch {
+        // Deja las métricas en 0 / sin último proyecto; el resto del Dashboard sigue funcionando.
+      }
+    })();
+  }, []);
 
   // Dynamic progress calculator based on the 6 simplified sections
   const projectProgress = useMemo(() => {
@@ -55,18 +61,21 @@ export default function Dashboard({
   const [eventosLoading, setEventosLoading] = useState(true);
   const [calendarStatus, setCalendarStatus] = useState<"ok" | "reauth_required" | "error">("ok");
 
+  const cargarEventos = async () => {
+    try {
+      const data = await api.auth.calendarEventos();
+      setEventos(data);
+      setCalendarStatus("ok");
+    } catch (err) {
+      const esReauth = err instanceof Error && /409|calendar_reauth_required/.test(err.message);
+      setCalendarStatus(esReauth ? "reauth_required" : "error");
+    }
+  };
+
   useEffect(() => {
     (async () => {
-      try {
-        const data = await api.auth.calendarEventos();
-        setEventos(data);
-        setCalendarStatus("ok");
-      } catch (err) {
-        const esReauth = err instanceof Error && /409|calendar_reauth_required/.test(err.message);
-        setCalendarStatus(esReauth ? "reauth_required" : "error");
-      } finally {
-        setEventosLoading(false);
-      }
+      await cargarEventos();
+      setEventosLoading(false);
     })();
   }, []);
 
@@ -74,6 +83,75 @@ export default function Dashboard({
     const fecha = new Date(start);
     if (Number.isNaN(fecha.getTime())) return start;
     return fecha.toLocaleString("es-CO", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  };
+
+  // Modal de crear/editar reunión
+  const [showEventoModal, setShowEventoModal] = useState(false);
+  const [editingEventoId, setEditingEventoId] = useState<string | null>(null);
+  const [eventoForm, setEventoForm] = useState<EventoPayload>(EVENTO_VACIO);
+  const [attendeesText, setAttendeesText] = useState("");
+  const [savingEvento, setSavingEvento] = useState(false);
+  const [eventoError, setEventoError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // "2026-07-05T16:52:58-05:00" -> "2026-07-05T16:52" (lo que acepta datetime-local)
+  const aDatetimeLocal = (iso: string) => (iso ? iso.slice(0, 16) : "");
+
+  const abrirNuevaReunion = () => {
+    setEditingEventoId(null);
+    setEventoForm(EVENTO_VACIO);
+    setAttendeesText("");
+    setEventoError(null);
+    setShowEventoModal(true);
+  };
+
+  const abrirEditarReunion = (evento: CalendarEvento) => {
+    setEditingEventoId(evento.id);
+    setEventoForm({
+      title: evento.title,
+      start: aDatetimeLocal(evento.start),
+      end: aDatetimeLocal(evento.end),
+      location: evento.location,
+    });
+    setAttendeesText(evento.attendees.join(", "));
+    setEventoError(null);
+    setShowEventoModal(true);
+  };
+
+  const handleGuardarEvento = async () => {
+    if (!eventoForm.title || !eventoForm.start || !eventoForm.end) {
+      setEventoError("Título, inicio y fin son obligatorios.");
+      return;
+    }
+    setSavingEvento(true);
+    setEventoError(null);
+    const attendees = attendeesText.split(",").map((a) => a.trim()).filter(Boolean);
+    try {
+      if (editingEventoId) {
+        await api.auth.editarEvento(editingEventoId, { ...eventoForm, attendees });
+      } else {
+        await api.auth.crearEvento({ ...eventoForm, attendees });
+      }
+      setShowEventoModal(false);
+      await cargarEventos();
+    } catch (err) {
+      setEventoError(err instanceof Error ? err.message : "No se pudo guardar la reunión.");
+    } finally {
+      setSavingEvento(false);
+    }
+  };
+
+  const handleEliminarEvento = async (id: string) => {
+    if (!window.confirm("¿Eliminar esta reunión del calendario?")) return;
+    setDeletingId(id);
+    try {
+      await api.auth.eliminarEvento(id);
+      setEventos((prev) => prev.filter((e) => e.id !== id));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "No se pudo eliminar la reunión.");
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -151,7 +229,7 @@ export default function Dashboard({
                     </span>
                     <h2 className="text-lg font-black text-slate-900 mt-2">{lastWorkedProject.name}</h2>
                     <p className="text-slate-500 text-xs mt-0.5 font-medium">
-                      Iniciado por: <span className="font-bold text-slate-700">{lastWorkedProject.requester}</span> • Área: {lastWorkedProject.area}
+                      Iniciado por: <span className="font-bold text-slate-700">{lastWorkedProject.requesterName || "No asignado"}</span> • Área: {lastWorkedProject.area}
                     </p>
                   </div>
                   
@@ -239,9 +317,20 @@ export default function Dashboard({
         {/* Right Card: Upcoming Meetings (4 Columns) */}
         <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col justify-between" id="bento-meetings">
           <div className="space-y-4">
-            <span className="text-xs font-black text-slate-400 uppercase tracking-widest block">
-              Próximas Reuniones
-            </span>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black text-slate-400 uppercase tracking-widest block">
+                Próximas Reuniones
+              </span>
+              {calendarStatus === "ok" && !eventosLoading && (
+                <button
+                  onClick={abrirNuevaReunion}
+                  className="flex items-center gap-1 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded-lg cursor-pointer transition"
+                >
+                  <Plus className="w-3 h-3" />
+                  Nueva
+                </button>
+              )}
+            </div>
 
             {eventosLoading ? (
               <div className="flex items-center gap-2 text-slate-400 text-xs py-6 justify-center">
@@ -267,7 +356,7 @@ export default function Dashboard({
             ) : (
               <div className="space-y-3">
                 {eventos.map((e) => (
-                  <div key={e.id} className="p-3 border border-slate-200 rounded-xl bg-slate-50 hover:bg-slate-100/50 transition">
+                  <div key={e.id} className="group p-3 border border-slate-200 rounded-xl bg-slate-50 hover:bg-slate-100/50 transition">
                     <div className="flex items-start gap-2">
                       <div className="w-1.5 h-1.5 rounded-full bg-blue-600 mt-1.5 shrink-0" />
                       <div className="min-w-0 flex-1">
@@ -284,6 +373,23 @@ export default function Dashboard({
                           )}
                         </div>
                       </div>
+                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
+                        <button
+                          onClick={() => abrirEditarReunion(e)}
+                          title="Editar reunión"
+                          className="p-1 text-slate-400 hover:text-blue-600 hover:bg-white rounded cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => handleEliminarEvento(e.id)}
+                          disabled={deletingId === e.id}
+                          title="Eliminar reunión"
+                          className="p-1 text-slate-400 hover:text-red-600 hover:bg-white rounded cursor-pointer disabled:opacity-50"
+                        >
+                          {deletingId === e.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -299,6 +405,101 @@ export default function Dashboard({
         </div>
 
       </div>
+
+      {showEventoModal && (
+        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4">
+            <div className="flex justify-between items-start">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingEventoId ? "Editar Reunión" : "Nueva Reunión"}
+              </h3>
+              <button onClick={() => setShowEventoModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Título *</label>
+                <input
+                  type="text"
+                  value={eventoForm.title}
+                  onChange={(ev) => setEventoForm((prev) => ({ ...prev, title: ev.target.value }))}
+                  placeholder="Ej. Levantamiento de requerimientos"
+                  className="w-full bg-slate-50 border border-slate-200 text-sm p-2.5 rounded-lg focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Inicio *</label>
+                  <input
+                    type="datetime-local"
+                    value={eventoForm.start}
+                    onChange={(ev) => setEventoForm((prev) => ({ ...prev, start: ev.target.value }))}
+                    className="w-full bg-slate-50 border border-slate-200 text-sm p-2.5 rounded-lg focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Fin *</label>
+                  <input
+                    type="datetime-local"
+                    value={eventoForm.end}
+                    onChange={(ev) => setEventoForm((prev) => ({ ...prev, end: ev.target.value }))}
+                    className="w-full bg-slate-50 border border-slate-200 text-sm p-2.5 rounded-lg focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Ubicación / Enlace</label>
+                <input
+                  type="text"
+                  value={eventoForm.location}
+                  onChange={(ev) => setEventoForm((prev) => ({ ...prev, location: ev.target.value }))}
+                  placeholder="Sala de juntas, o se genera Meet automáticamente"
+                  className="w-full bg-slate-50 border border-slate-200 text-sm p-2.5 rounded-lg focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1">Invitados</label>
+                <input
+                  type="text"
+                  value={attendeesText}
+                  onChange={(ev) => setAttendeesText(ev.target.value)}
+                  placeholder="correo1@tecnoglass.com, correo2@tecnoglass.com"
+                  className="w-full bg-slate-50 border border-slate-200 text-sm p-2.5 rounded-lg focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Separados por coma.</p>
+              </div>
+
+              {eventoError && (
+                <p className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                  {eventoError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                onClick={() => setShowEventoModal(false)}
+                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleGuardarEvento}
+                disabled={savingEvento}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                {savingEvento && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {editingEventoId ? "Guardar Cambios" : "Crear Reunión"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

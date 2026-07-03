@@ -10,6 +10,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounts.test_utils import login_as_test_colaborador
+from catalogs.models import Colaborador
 
 from . import ai_client, ai_generation
 from .models import Proyecto, Solicitud
@@ -19,6 +20,7 @@ from .services import (
     generar_agents_md,
     generar_context_pack_zip,
     generar_documento_markdown,
+    generar_documento_pdf,
     generar_permissions_md_seed,
     generar_project_memory_md_seed,
     generar_prompt_ia,
@@ -38,12 +40,13 @@ class ConvertirSolicitudTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         login_as_test_colaborador(self.client)
+        self.responsable = Colaborador.objects.create(name="Ana", email="ana.convertir@example.com")
         self.solicitud = Solicitud.objects.create(
             name="Control de Merma",
             area="Producción",
             objective="Reducir merma",
             problem_description="Se calcula manualmente",
-            business_owner="Ana",
+            business_owner=self.responsable,
         )
 
     def test_convertir_crea_proyecto_con_datos_copiados(self):
@@ -54,12 +57,138 @@ class ConvertirSolicitudTests(TestCase):
         proyecto = Proyecto.objects.get(id=self.solicitud.converted_project_id)
         self.assertEqual(proyecto.name, self.solicitud.name)
         self.assertEqual(proyecto.objective, self.solicitud.objective)
+        self.assertEqual(proyecto.responsible_person_id, self.solicitud.business_owner_id)
 
     def test_convertir_es_idempotente(self):
         primera = self.client.post(f"/api/solicitudes/{self.solicitud.id}/convertir/")
         segunda = self.client.post(f"/api/solicitudes/{self.solicitud.id}/convertir/")
         self.assertEqual(primera.data["id"], segunda.data["id"])
         self.assertEqual(Proyecto.objects.count(), 1)
+
+
+class AsignadoPorFkTests(TestCase):
+    """Cubre el bug que se está arreglando: antes se comparaba por nombre en
+    texto plano (frágil ante homónimos/renombres); ahora es una FK real."""
+
+    def setUp(self):
+        self.client = APIClient()
+        login_as_test_colaborador(self.client)
+        self.ana = Colaborador.objects.create(name="Ana Duplicada", email="ana1@example.com")
+        self.ana2 = Colaborador.objects.create(name="Ana Duplicada", email="ana2@example.com")
+
+    def test_serializer_expone_id_y_name_de_solicitud(self):
+        sol = Solicitud.objects.create(
+            name="Test", area="Sistemas", business_owner=self.ana, request_leader=self.ana2
+        )
+        response = self.client.get(f"/api/solicitudes/{sol.id}/")
+        self.assertEqual(str(response.data["businessOwnerId"]), str(self.ana.id))
+        self.assertEqual(response.data["businessOwnerName"], "Ana Duplicada")
+        self.assertEqual(str(response.data["requestLeaderId"]), str(self.ana2.id))
+
+    def test_serializer_devuelve_null_sin_asignar(self):
+        sol = Solicitud.objects.create(name="Sin asignar", area="Sistemas")
+        response = self.client.get(f"/api/solicitudes/{sol.id}/")
+        self.assertIsNone(response.data["businessOwnerId"])
+        self.assertIsNone(response.data["businessOwnerName"])
+
+    def test_proyecto_expone_requesterId_y_stepsData_responsiblePerson(self):
+        proyecto = Proyecto.objects.create(name="Test", responsible_person=self.ana)
+        response = self.client.get(f"/api/proyectos/{proyecto.id}/")
+        self.assertEqual(str(response.data["requesterId"]), str(self.ana.id))
+        self.assertEqual(response.data["requesterName"], "Ana Duplicada")
+        self.assertEqual(str(response.data["stepsData"]["responsiblePersonId"]), str(self.ana.id))
+        self.assertEqual(response.data["stepsData"]["responsiblePersonName"], "Ana Duplicada")
+
+    def test_mine_filtra_solicitudes_por_fk_no_por_nombre(self):
+        propia = Solicitud.objects.create(name="Mía", area="Sistemas", business_owner=self.responsable_del_login())
+        Solicitud.objects.create(name="De otro con mismo nombre", area="Sistemas", business_owner=self.ana)
+
+        response = self.client.get("/api/solicitudes/?mine=true")
+
+        nombres = [s["name"] for s in response.data["results"]]
+        self.assertIn("Mía", nombres)
+        self.assertNotIn("De otro con mismo nombre", nombres)
+
+    def test_mine_sin_colaborador_asociado_devuelve_vacio(self):
+        from django.contrib.auth.models import User
+
+        user_sin_perfil = User.objects.create(username="sinperfil-mine@example.com")
+        client = APIClient()
+        client.force_login(user_sin_perfil)
+
+        response = client.get("/api/solicitudes/?mine=true")
+
+        self.assertEqual(response.data["count"], 0)
+
+    def responsable_del_login(self):
+        # login_as_test_colaborador crea/reusa este Colaborador (ver accounts/test_utils.py)
+        return Colaborador.objects.get(email="tester@example.com")
+
+
+class FiltrosYPaginacionTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        login_as_test_colaborador(self.client)
+
+    def test_filtro_area_y_priority_solicitudes_es_exacto(self):
+        Solicitud.objects.create(name="A", area="Sistemas", priority="Alta")
+        Solicitud.objects.create(name="B", area="Sistemas Avanzados", priority="Alta")
+        Solicitud.objects.create(name="C", area="Sistemas", priority="Baja")
+
+        response = self.client.get("/api/solicitudes/?area=Sistemas&priority=Alta")
+
+        nombres = [s["name"] for s in response.data["results"]]
+        self.assertEqual(nombres, ["A"])
+
+    def test_filtro_status_solicitudes(self):
+        Solicitud.objects.create(name="Pendiente", area="Sistemas", status="Pendiente")
+        Solicitud.objects.create(name="Convertida", area="Sistemas", status="Convertido")
+
+        response = self.client.get("/api/solicitudes/?status=Convertido")
+
+        nombres = [s["name"] for s in response.data["results"]]
+        self.assertEqual(nombres, ["Convertida"])
+
+    def test_filtro_area_proyectos_es_exacto(self):
+        Proyecto.objects.create(name="A", requesting_area="Producción")
+        Proyecto.objects.create(name="B", requesting_area="Producción Norte")
+
+        response = self.client.get("/api/proyectos/?area=Producción")
+
+        nombres = [p["name"] for p in response.data["results"]]
+        self.assertEqual(nombres, ["A"])
+
+    def test_endpoint_dashboard_solicitudes(self):
+        Solicitud.objects.create(name="P1", area="Sistemas", status="Pendiente")
+        Solicitud.objects.create(name="P2", area="Sistemas", status="Pendiente")
+        Solicitud.objects.create(name="C1", area="Sistemas", status="Convertido")
+
+        response = self.client.get("/api/solicitudes/dashboard/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["pendientes"], 2)
+
+    def test_endpoint_dashboard_proyectos_sin_datos(self):
+        response = self.client.get("/api/proyectos/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["totalProyectos"], 0)
+        self.assertEqual(response.data["totalDespachado"], 0)
+        self.assertIsNone(response.data["lastWorkedProject"])
+
+    def test_endpoint_dashboard_proyectos_cuenta_despachados_y_ultimo(self):
+        Proyecto.objects.create(name="Incompleto")
+        completo = Proyecto.objects.create(
+            name="Completo",
+            objective="x",
+            current_situation="y",
+            business_flow={"nodes": [{"id": "n1", "type": "start", "label": "Inicio"}], "edges": []},
+        )
+
+        response = self.client.get("/api/proyectos/dashboard/")
+
+        self.assertEqual(response.data["totalProyectos"], 2)
+        self.assertEqual(response.data["totalDespachado"], 1)
+        self.assertEqual(response.data["lastWorkedProject"]["id"], str(completo.id))
 
 
 class AdjuntoUploadTests(TestCase):
@@ -114,6 +243,24 @@ class GenerarDocumentoMarkdownTests(TestCase):
         self.assertNotIn("CONTEXTO TÉCNICO", generar_documento_markdown(sin_contexto))
         self.assertIn("CONTEXTO TÉCNICO", generar_documento_markdown(con_contexto))
         self.assertIn("Se integra con el ERP SAP", generar_documento_markdown(con_contexto))
+
+
+class GenerarDocumentoPdfTests(TestCase):
+    def test_genera_bytes_de_pdf_valido(self):
+        proyecto = Proyecto.objects.create(name="Test PDF", objective="Automatizar reportes")
+        contenido = generar_documento_pdf(proyecto)
+        self.assertIsInstance(contenido, bytes)
+        self.assertTrue(contenido.startswith(b"%PDF"))
+        self.assertGreater(len(contenido), 500)
+
+    def test_endpoint_documento_pdf_devuelve_pdf_descargable(self):
+        proyecto = Proyecto.objects.create(name="Test")
+        client = APIClient()
+        login_as_test_colaborador(client)
+        response = client.get(f"/api/proyectos/{proyecto.id}/documento-pdf/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn(f"requirements-{proyecto.code}.pdf", response["Content-Disposition"])
 
 
 class GenerarPromptIaTests(TestCase):

@@ -20,8 +20,10 @@ export interface Solicitud {
   code: string;
   name: string;
   area: string;
-  businessOwner: string;
-  requestLeader: string;
+  businessOwnerId: string | null;
+  businessOwnerName: string | null;
+  requestLeaderId: string | null;
+  requestLeaderName: string | null;
   dateRequested: string;
   priority: PriorityType;
   objective: string;
@@ -58,7 +60,8 @@ export interface StepsData {
   // 1. Información General
   requirementName: string;
   requestingArea: string;
-  responsiblePerson: string;
+  responsiblePersonId: string | null;
+  responsiblePersonName: string | null;
   priority: PriorityType;
   objective: string;
 
@@ -111,7 +114,8 @@ export interface Proyecto {
   code: string;
   name: string;
   status: ProjectStatus;
-  requester: string;
+  requesterId: string | null;
+  requesterName: string | null;
   area: string;
   dateCreated: string;
   dateModified: string;
@@ -157,7 +161,20 @@ export interface CalendarEvento {
   id: string;
   title: string;
   start: string;
+  end: string;
   location: string;
   hangoutLink: string;
   attendees: string[];
+}
+
+// Payload para crear/editar un evento. start/end van en formato de
+// datetime-local ("YYYY-MM-DDTHH:mm"); el backend los interpreta en la zona
+// horaria de Tecnoglass (America/Bogota).
+export interface EventoPayload {
+  title: string;
+  start: string;
+  end: string;
+  description?: string;
+  location?: string;
+  attendees?: string[];
 }

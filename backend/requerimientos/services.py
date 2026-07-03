@@ -15,6 +15,9 @@ import io
 import re
 import zipfile
 
+import markdown as markdown_lib
+from xhtml2pdf import pisa
+
 from .models import Proyecto
 
 TOOL_INSTRUCTIONS = {
@@ -157,6 +160,10 @@ def _attachments_text(proyecto, ai_style: bool = False, request=None) -> str:
     return "\n".join(lines)
 
 
+def _nombre_responsable(proyecto) -> str:
+    return proyecto.responsible_person.name if proyecto.responsible_person_id else "No definido"
+
+
 def generar_documento_markdown(proyecto, request=None) -> str:
     tecnico = _technical_context_block(proyecto, "## 8. CONTEXTO TÉCNICO PARA EL EQUIPO DE DESARROLLO")
     obs_num = 9 if tecnico else 8
@@ -166,7 +173,7 @@ def generar_documento_markdown(proyecto, request=None) -> str:
 ## 1. INFORMACIÓN GENERAL
 - **Nombre de la Iniciativa:** {proyecto.name or "No definido"}
 - **Área Solicitante:** {proyecto.requesting_area or "No definido"}
-- **Líder/Responsable:** {proyecto.responsible_person or "No definido"}
+- **Líder/Responsable:** {_nombre_responsable(proyecto)}
 - **Prioridad del Requerimiento:** {proyecto.priority or "No definido"}
 - **Objetivo Principal:**
   {proyecto.objective or "No redactado aún."}
@@ -210,6 +217,40 @@ Archivos de guía, layouts, mockups o documentación de apoyo:
 
 ---
 *Documento autogenerado en Tecnoglass - Estandarización de Requisitos Rápidos.*""".strip()
+
+
+_PDF_CSS = """
+<style>
+  body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1e293b; line-height: 1.5; }
+  h1 { font-size: 17pt; color: #1e3a8a; border-bottom: 2px solid #1e3a8a; padding-bottom: 6px; }
+  h2 { font-size: 13pt; color: #1e3a8a; margin-top: 18px; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; page-break-after: avoid; }
+  h3 { font-size: 11pt; color: #334155; margin-top: 12px; }
+  ul, ol { margin-left: 0; padding-left: 16px; }
+  li { margin-bottom: 3px; }
+  hr { border: none; border-top: 1px solid #cbd5e1; margin: 14px 0; }
+  strong { color: #0f172a; }
+  em { color: #475569; }
+</style>
+"""
+
+
+def generar_documento_pdf(proyecto, request=None) -> bytes:
+    """El mismo requirements.md, en PDF descargable.
+
+    Reutiliza generar_documento_markdown como única fuente de contenido: el
+    PDF nunca puede quedar desalineado del documento/prompt, solo cambia el
+    formato de salida (Markdown -> HTML -> PDF, sin tocar cómo se arma el
+    contenido).
+    """
+    texto_md = generar_documento_markdown(proyecto, request=request)
+    html_cuerpo = markdown_lib.markdown(texto_md, extensions=["tables", "nl2br"])
+    html_completo = f"<html><head>{_PDF_CSS}</head><body>{html_cuerpo}</body></html>"
+
+    buffer = io.BytesIO()
+    resultado = pisa.CreatePDF(html_completo, dest=buffer)
+    if resultado.err:
+        raise ValueError("No se pudo generar el PDF del documento.")
+    return buffer.getvalue()
 
 
 def _permission_convention_block(proyecto) -> str:
@@ -261,7 +302,7 @@ Su tarea es implementar el siguiente requerimiento basándose ÚNICAMENTE en el 
 ### 1. CONTEXTO DEL NEGOCIO e INFORMACIÓN GENERAL
 - **Iniciativa de Software:** {proyecto.name or "No definido"}
 - **Área Solicitante:** {proyecto.requesting_area or "No definido"}
-- **Líder Operativo de Tecnoglass:** {proyecto.responsible_person or "No definido"}
+- **Líder Operativo de Tecnoglass:** {_nombre_responsable(proyecto)}
 - **Prioridad Técnica:** {proyecto.priority or "No definido"}
 - **Objetivo del Software:** {proyecto.objective or "No definido"}
 

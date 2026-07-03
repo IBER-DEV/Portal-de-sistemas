@@ -207,6 +207,144 @@ class CalendarEventosViewTests(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.data["code"], "calendar_reauth_required")
 
+    @patch("accounts.views.google_client.create_event")
+    def test_post_crea_evento(self, mock_create):
+        login_as_test_colaborador(self.client, email="crear@example.com")
+        mock_create.return_value = {
+            "id": "nuevo-1", "title": "Levantamiento", "start": "2026-02-01T10:00:00",
+            "location": "", "hangoutLink": "", "attendees": ["ana@example.com"],
+        }
+
+        response = self.client.post(
+            "/api/auth/calendar/eventos/",
+            {
+                "title": "Levantamiento",
+                "start": "2026-02-01T10:00:00",
+                "end": "2026-02-01T10:30:00",
+                "attendees": ["ana@example.com"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["id"], "nuevo-1")
+        mock_create.assert_called_once()
+        self.assertEqual(mock_create.call_args.kwargs["title"], "Levantamiento")
+
+    def test_post_sin_campos_obligatorios_devuelve_400(self):
+        login_as_test_colaborador(self.client, email="incompleto@example.com")
+        response = self.client.post("/api/auth/calendar/eventos/", {"title": "Sin fechas"}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    @patch("accounts.views.google_client.create_event")
+    def test_post_sin_calendario_conectado_devuelve_409(self, mock_create):
+        user = User.objects.create(username="sinperfil2@example.com", email="sinperfil2@example.com")
+        self.client.force_login(user)
+        response = self.client.post(
+            "/api/auth/calendar/eventos/",
+            {"title": "X", "start": "2026-01-01T10:00:00", "end": "2026-01-01T10:30:00"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409)
+        mock_create.assert_not_called()
+
+
+class CalendarEventoDetalleViewTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    @patch("accounts.views.google_client.update_event")
+    def test_patch_edita_evento(self, mock_update):
+        login_as_test_colaborador(self.client, email="editar@example.com")
+        mock_update.return_value = {
+            "id": "ev-1", "title": "Nuevo título", "start": "2026-02-01T11:00:00",
+            "location": "", "hangoutLink": "", "attendees": [],
+        }
+
+        response = self.client.patch(
+            "/api/auth/calendar/eventos/ev-1/", {"title": "Nuevo título"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["title"], "Nuevo título")
+        mock_update.assert_called_once()
+        self.assertEqual(mock_update.call_args.args[1], "ev-1")
+
+    @patch("accounts.views.google_client.delete_event")
+    def test_delete_elimina_evento(self, mock_delete):
+        login_as_test_colaborador(self.client, email="eliminar@example.com")
+        response = self.client.delete("/api/auth/calendar/eventos/ev-2/")
+        self.assertEqual(response.status_code, 204)
+        mock_delete.assert_called_once()
+
+    @patch("accounts.views.google_client.update_event")
+    def test_patch_propaga_error_de_google_como_502(self, mock_update):
+        login_as_test_colaborador(self.client, email="error502@example.com")
+        mock_update.side_effect = GoogleCalendarError("evento no encontrado")
+
+        response = self.client.patch("/api/auth/calendar/eventos/no-existe/", {"title": "X"}, format="json")
+
+        self.assertEqual(response.status_code, 502)
+
+
+class GoogleClientEventosTests(TestCase):
+    """Cubre create_event/update_event/delete_event: cuerpo enviado y reintentos."""
+
+    def _mock_respuesta(self, payload: dict):
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps(payload).encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+        return mock_resp
+
+    @patch("urllib.request.urlopen")
+    def test_create_event_envia_zona_horaria_por_defecto(self, mock_urlopen):
+        mock_urlopen.return_value = self._mock_respuesta(
+            {"id": "1", "summary": "Reunión", "start": {"dateTime": "2026-01-01T10:00:00"}}
+        )
+        google_client.create_event(
+            "token", title="Reunión", start="2026-01-01T10:00:00", end="2026-01-01T10:30:00"
+        )
+        cuerpo_enviado = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(cuerpo_enviado["start"]["timeZone"], google_client.ZONA_HORARIA_DEFECTO)
+
+    @patch("urllib.request.urlopen")
+    def test_create_event_completa_segundos_faltantes(self, mock_urlopen):
+        """Regresión: <input type="datetime-local"> manda 'YYYY-MM-DDTHH:MM'
+        sin segundos, y Google Calendar respondía 400 Bad Request con eso."""
+        mock_urlopen.return_value = self._mock_respuesta({"id": "1", "summary": "Reunión"})
+        google_client.create_event("token", title="Reunión", start="2026-01-01T10:00", end="2026-01-01T10:30")
+        cuerpo_enviado = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(cuerpo_enviado["start"]["dateTime"], "2026-01-01T10:00:00")
+        self.assertEqual(cuerpo_enviado["end"]["dateTime"], "2026-01-01T10:30:00")
+
+    def test_normalizar_fecha_hora_no_altera_si_ya_tiene_segundos(self):
+        self.assertEqual(google_client._normalizar_fecha_hora("2026-01-01T10:00:00"), "2026-01-01T10:00:00")
+
+    def test_normalizar_fecha_hora_completa_segundos(self):
+        self.assertEqual(google_client._normalizar_fecha_hora("2026-01-01T10:00"), "2026-01-01T10:00:00")
+
+    @patch("urllib.request.urlopen")
+    def test_update_event_solo_incluye_campos_provistos(self, mock_urlopen):
+        mock_urlopen.return_value = self._mock_respuesta({"id": "1", "summary": "Editado"})
+        google_client.update_event("token", "ev-1", title="Editado")
+        cuerpo_enviado = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(cuerpo_enviado, {"summary": "Editado"})
+
+    @patch("accounts.google_client.time.sleep")
+    @patch("urllib.request.urlopen")
+    def test_delete_event_reintenta_ante_503(self, mock_urlopen, mock_sleep):
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b""
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+        mock_urlopen.side_effect = [
+            urllib.error.HTTPError(url="x", code=503, msg="unavailable", hdrs=None, fp=BytesIO(b"overload")),
+            mock_resp,
+        ]
+        google_client.delete_event("token", "ev-1")
+        self.assertEqual(mock_urlopen.call_count, 2)
+
 
 class GoogleClientRetryTests(TestCase):
     """Mismo patrón que requerimientos/tests.py::GenerarTextoReintentosTests."""

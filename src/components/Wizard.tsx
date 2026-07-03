@@ -1,17 +1,18 @@
 import { useState, useRef, useEffect, MouseEvent } from "react";
 import {
-  Proyecto, StepsData, Attachment, ProcessNode, ProcessEdge, PriorityType
+  Proyecto, StepsData, Attachment, ProcessNode, ProcessEdge, PriorityType, CatalogUser
 } from "../types";
 import { api } from "../api";
 import {
   ArrowLeft, Trash2, Plus, FileText,
   Sparkles, Code, AlertTriangle, HelpCircle, Layers, Link2,
   Trash, Move, Clipboard, FileOutput, Upload, CheckCircle, Download, Loader2,
-  Target, Ban, Wrench, Archive
+  Target, Ban, Wrench, Archive, FileDown
 } from "lucide-react";
 
 interface WizardProps {
   project: Proyecto;
+  usersList: CatalogUser[];
   onSave: (updatedStepsData: StepsData) => void;
   onBack: () => void;
 }
@@ -53,7 +54,7 @@ function extractErrorDetail(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export default function Wizard({ project, onSave, onBack }: WizardProps) {
+export default function Wizard({ project, usersList, onSave, onBack }: WizardProps) {
   const [stepsData, setStepsData] = useState<StepsData>({ ...project.stepsData });
   const [activeTab, setActiveTab] = useState<"editor" | "resultado1" | "resultado2" | "resultado3">("editor");
   const [aiProfile, setAiProfile] = useState<AIProfile>("generic");
@@ -574,6 +575,14 @@ export default function Wizard({ project, onSave, onBack }: WizardProps) {
             Exportar Contexto
           </a>
           <a
+            href={api.proyectos.documentoPdfUrl(project.id)}
+            className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold cursor-pointer border border-slate-700 flex items-center gap-1.5"
+            title="Descarga el documento de requerimientos en PDF"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Descargar PDF
+          </a>
+          <a
             href={api.proyectos.contextPackUrl(project.id)}
             className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold cursor-pointer border border-slate-700 flex items-center gap-1.5"
             title="Descarga un .zip con requirements.md, un prompt de IA por cada perfil, y AGENTS.md/permissions.md/project-memory.md para memoria viva entre sesiones de agentes"
@@ -713,13 +722,14 @@ export default function Wizard({ project, onSave, onBack }: WizardProps) {
                     <label className="block text-xs font-bold text-slate-700 mb-1 uppercase tracking-wider">
                       Líder / Responsable del Negocio *
                     </label>
-                    <input 
-                      type="text" 
-                      value={stepsData.responsiblePerson}
-                      onChange={(e) => updateData({ responsiblePerson: e.target.value })}
-                      placeholder="Nombre de la persona líder de área"
+                    <select
+                      value={stepsData.responsiblePersonId ?? ""}
+                      onChange={(e) => updateData({ responsiblePersonId: e.target.value || null })}
                       className="w-full bg-slate-50 border border-slate-200 focus:bg-white text-sm px-3 py-2 rounded-lg focus:ring-1 focus:ring-blue-500 focus:outline-none transition"
-                    />
+                    >
+                      <option value="">Seleccione un colaborador...</option>
+                      {usersList.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    </select>
                   </div>
 
                   <div>
@@ -1450,7 +1460,7 @@ export default function Wizard({ project, onSave, onBack }: WizardProps) {
                     {stepsData.requirementName || "Iniciativa de Software Sin Nombre"}
                   </h2>
                   <p className="text-[10px] text-slate-400 font-medium">
-                    Área: {stepsData.requestingArea || "No definida"} • Responsable: {stepsData.responsiblePerson || "No definido"}
+                    Área: {stepsData.requestingArea || "No definida"} • Responsable: {stepsData.responsiblePersonName || "No definido"}
                   </p>
                 </div>
 

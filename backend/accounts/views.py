@@ -129,29 +129,101 @@ def logout_view(request):
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-@api_view(["GET"])
+class CalendarReauthRequired(Exception):
+    """Señal interna: no hay token de Calendar utilizable, hace falta reconectar."""
+
+
+def _access_token_vigente(user) -> str:
+    """Devuelve un access_token listo para usar, refrescándolo si ya expiró.
+
+    Centraliza la lógica que antes vivía solo en `calendar_eventos`, ahora
+    compartida también por crear/editar/eliminar eventos.
+    """
+    profile = getattr(user, "google_profile", None)
+    if not profile or not profile.has_calendar_access:
+        raise CalendarReauthRequired
+
+    if profile.token_expiry > timezone.now():
+        return profile.access_token
+
+    if not profile.refresh_token:
+        raise CalendarReauthRequired
+    try:
+        tokens = google_client.refresh_access_token(profile.refresh_token)
+    except GoogleAuthError:
+        raise CalendarReauthRequired
+
+    access_token = tokens.get("access_token", "")
+    profile.access_token = access_token
+    profile.token_expiry = timezone.now() + timedelta(seconds=tokens.get("expires_in", 3600))
+    profile.save(update_fields=["access_token", "token_expiry", "updated_at"])
+    return access_token
+
+
+def _reauth_required_response():
+    return Response({"code": "calendar_reauth_required"}, status=status.HTTP_409_CONFLICT)
+
+
+@api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def calendar_eventos(request):
-    profile = getattr(request.user, "google_profile", None)
-    if not profile or not profile.has_calendar_access:
-        return Response({"code": "calendar_reauth_required"}, status=status.HTTP_409_CONFLICT)
+    try:
+        access_token = _access_token_vigente(request.user)
+    except CalendarReauthRequired:
+        return _reauth_required_response()
 
-    access_token = profile.access_token
-    if profile.token_expiry <= timezone.now():
-        if not profile.refresh_token:
-            return Response({"code": "calendar_reauth_required"}, status=status.HTTP_409_CONFLICT)
+    if request.method == "POST":
+        payload = request.data
+        if not payload.get("title") or not payload.get("start") or not payload.get("end"):
+            return Response({"detail": "title, start y end son obligatorios."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            tokens = google_client.refresh_access_token(profile.refresh_token)
-        except GoogleAuthError:
-            return Response({"code": "calendar_reauth_required"}, status=status.HTTP_409_CONFLICT)
-        access_token = tokens.get("access_token", "")
-        profile.access_token = access_token
-        profile.token_expiry = timezone.now() + timedelta(seconds=tokens.get("expires_in", 3600))
-        profile.save(update_fields=["access_token", "token_expiry", "updated_at"])
+            evento = google_client.create_event(
+                access_token,
+                title=payload["title"],
+                start=payload["start"],
+                end=payload["end"],
+                description=payload.get("description", ""),
+                location=payload.get("location", ""),
+                attendees=payload.get("attendees"),
+            )
+        except GoogleCalendarError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(evento, status=status.HTTP_201_CREATED)
 
     try:
         eventos = google_client.fetch_upcoming_events(access_token)
     except GoogleCalendarError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
-
     return Response(eventos)
+
+
+@api_view(["PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+def calendar_evento_detalle(request, event_id):
+    try:
+        access_token = _access_token_vigente(request.user)
+    except CalendarReauthRequired:
+        return _reauth_required_response()
+
+    if request.method == "DELETE":
+        try:
+            google_client.delete_event(access_token, event_id)
+        except GoogleCalendarError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    payload = request.data
+    try:
+        evento = google_client.update_event(
+            access_token,
+            event_id,
+            title=payload.get("title"),
+            start=payload.get("start"),
+            end=payload.get("end"),
+            description=payload.get("description"),
+            location=payload.get("location"),
+            attendees=payload.get("attendees"),
+        )
+    except GoogleCalendarError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    return Response(evento)

@@ -1,8 +1,7 @@
-import { useState, useMemo, useEffect } from "react";
-import { api, NuevaSolicitudPayload } from "./api";
+import { useState, useEffect } from "react";
+import { api } from "./api";
 import {
   Proyecto,
-  Solicitud,
   Catalogs,
   StepsData,
   MeResponse
@@ -32,16 +31,19 @@ export default function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Global state, hidratado desde el backend Django al montar
+  // Global state, hidratado desde el backend Django al montar. Solicitudes y
+  // Proyectos ya NO se cargan aquí completos: cada pantalla (RequestManager/
+  // ProjectManager/Dashboard) trae su propia página del backend, para no
+  // arrastrar toda la tabla a memoria del navegador en cada carga.
   const [catalogs, setCatalogs] = useState<Catalogs>({ areas: [], users: [] });
-  const [solicitudes, setSolicitudes] = useState<Solicitud[]>([]);
-  const [projects, setProjects] = useState<Proyecto[]>([]);
+  const [pendientesCount, setPendientesCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // General navigation routing state
   const [activeMainTab, setActiveMainTab] = useState<"dashboard" | "solicitudes" | "proyectos">("dashboard");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [activeProject, setActiveProject] = useState<Proyecto | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -77,15 +79,13 @@ export default function App() {
     if (authState !== "authenticated") return;
     (async () => {
       try {
-        const [areas, users, solicitudesData, projectsData] = await Promise.all([
+        const [areas, users, solicitudesResumen] = await Promise.all([
           api.catalogs.areas(),
           api.catalogs.colaboradores(),
-          api.solicitudes.list(),
-          api.proyectos.list(),
+          api.solicitudes.dashboard(),
         ]);
         setCatalogs({ areas, users });
-        setSolicitudes(solicitudesData);
-        setProjects(projectsData);
+        setPendientesCount(solicitudesResumen.pendientes);
       } catch (err) {
         setLoadError("No se pudo conectar con el backend. Verifique que el servidor Django esté corriendo en el puerto 8000.");
       } finally {
@@ -94,43 +94,31 @@ export default function App() {
     })();
   }, [authState]);
 
-  // Find active project
-  const activeProject = useMemo(() => {
-    return projects.find(p => p.id === selectedProjectId) || null;
-  }, [projects, selectedProjectId]);
-
-  // Handle conversion of request to project
-  const handleConvertToProject = async (solicitudId: string) => {
-    const proyecto = await api.solicitudes.convertir(solicitudId);
-    setSolicitudes(prev => prev.map(s => (
-      s.id === solicitudId ? { ...s, status: "Convertido", convertedProjectId: proyecto.id } : s
-    )));
-    setProjects(prev => [proyecto, ...prev]);
-    setSelectedProjectId(proyecto.id);
-  };
-
-  // Add new request callback
-  const handleAddSolicitud = async (draft: NuevaSolicitudPayload & { files: File[] }) => {
-    const { files, ...fields } = draft;
-    const created = await api.solicitudes.create(fields);
-    const attachments = [];
-    for (const file of files) {
-      attachments.push(await api.solicitudes.uploadAdjunto(created.id, file));
+  // Trae el proyecto activo por id cada vez que cambia la selección — ya no
+  // se busca dentro de un arreglo completo de Proyectos en memoria.
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setActiveProject(null);
+      return;
     }
-    setSolicitudes(prev => [{ ...created, attachments }, ...prev]);
-  };
-
-  const handleSaveProjectStepsData = (projectId: string, stepsData: StepsData) => {
-    setProjects(prev => prev.map(p => {
-      if (p.id === projectId) {
-        return {
-          ...p,
-          stepsData,
-          dateModified: new Date().toISOString().split("T")[0]
-        };
+    let cancelled = false;
+    (async () => {
+      try {
+        const proyecto = await api.proyectos.get(selectedProjectId);
+        if (!cancelled) setActiveProject(proyecto);
+      } catch {
+        if (!cancelled) setActiveProject(null);
       }
-      return p;
-    }));
+    })();
+    return () => { cancelled = true; };
+  }, [selectedProjectId]);
+
+  // El Wizard ya guarda el stepsData vía su propio PATCH; acá solo se
+  // refleja en memoria lo que Wizard ya confirmó que se guardó.
+  const handleSaveProjectStepsData = (projectId: string, stepsData: StepsData) => {
+    setActiveProject(prev => (prev && prev.id === projectId
+      ? { ...prev, stepsData, dateModified: new Date().toISOString().split("T")[0] }
+      : prev));
   };
 
   const handleCloseProjectContext = () => {
@@ -243,9 +231,9 @@ export default function App() {
               >
                 <FileText className="w-4 h-4 text-slate-400 shrink-0" />
                 <span>Solicitudes Recibidas</span>
-                {solicitudes.filter(s => s.status === "Pendiente").length > 0 && (
+                {pendientesCount > 0 && (
                   <span className="ml-auto bg-amber-500 text-white font-black px-1.5 py-0.5 rounded-full text-[9px]">
-                    {solicitudes.filter(s => s.status === "Pendiente").length}
+                    {pendientesCount}
                   </span>
                 )}
               </button>
@@ -312,8 +300,6 @@ export default function App() {
             <>
               {activeMainTab === "dashboard" && (
                 <Dashboard
-                  projects={projects}
-                  solicitudes={solicitudes}
                   onSelectProject={(id) => { setSelectedProjectId(id); }}
                   onNavigateToTab={(tab) => { setActiveMainTab(tab as any); setSelectedProjectId(null); }}
                   onNewRequest={() => { setActiveMainTab("solicitudes"); setSelectedProjectId(null); }}
@@ -322,17 +308,16 @@ export default function App() {
 
               {activeMainTab === "solicitudes" && (
                 <RequestManager
-                  solicitudes={solicitudes}
                   areasList={catalogs.areas.map(a => a.name)}
-                  usersList={catalogs.users.map(u => u.name)}
-                  onAddSolicitud={handleAddSolicitud}
-                  onConvertToProject={handleConvertToProject}
+                  usersList={catalogs.users}
+                  currentUserId={me?.colaborador?.id ?? null}
+                  onProjectCreated={(projectId) => { setSelectedProjectId(projectId); }}
                 />
               )}
 
               {activeMainTab === "proyectos" && (
                 <ProjectManager
-                  projects={projects}
+                  currentUserId={me?.colaborador?.id ?? null}
                   onSelectProject={(id) => { setSelectedProjectId(id); }}
                   onNewRequest={() => { setActiveMainTab("solicitudes"); setSelectedProjectId(null); }}
                 />
@@ -377,6 +362,7 @@ export default function App() {
 
                 <Wizard
                   project={activeProject}
+                  usersList={catalogs.users}
                   onSave={(updatedSteps) => handleSaveProjectStepsData(activeProject.id, updatedSteps)}
                   onBack={handleCloseProjectContext}
                 />

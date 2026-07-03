@@ -5,6 +5,8 @@ from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelatio
 from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError, models, transaction
 
+from catalogs.models import Colaborador
+
 PRIORITY_CHOICES = [
     ("Baja", "Baja"),
     ("Media", "Media"),
@@ -59,8 +61,12 @@ class Solicitud(models.Model):
     code = models.CharField(max_length=30, unique=True, editable=False)
     name = models.CharField(max_length=200)
     area = models.CharField(max_length=120)
-    business_owner = models.CharField(max_length=150, blank=True)
-    request_leader = models.CharField(max_length=150, blank=True)
+    business_owner = models.ForeignKey(
+        Colaborador, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    request_leader = models.ForeignKey(
+        Colaborador, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     date_requested = models.DateField(auto_now_add=True)
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default="Media")
     objective = models.TextField(blank=True)
@@ -112,7 +118,9 @@ class Proyecto(models.Model):
     # --- Módulo 2: Información General ---
     name = models.CharField(max_length=200)
     requesting_area = models.CharField(max_length=120, blank=True)
-    responsible_person = models.CharField(max_length=150, blank=True)
+    responsible_person = models.ForeignKey(
+        Colaborador, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default="Media")
     objective = models.TextField(blank=True)
 

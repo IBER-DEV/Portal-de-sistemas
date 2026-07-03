@@ -1,38 +1,48 @@
 import { useState, useRef, useEffect, DragEvent, ChangeEvent, FormEvent } from "react";
-import { Solicitud, PriorityType, ProyectoSimilar } from "../types";
-import { api, NuevaSolicitudPayload } from "../api";
+import { Solicitud, PriorityType, ProyectoSimilar, CatalogUser } from "../types";
+import { api } from "../api";
 import {
-  Plus, Search, Calendar, User, FileText, Trash2, ArrowUpRight, Upload, AlertCircle, Sparkles, Check, CheckCircle2, ChevronRight, Loader2, Copy
+  Plus, Search, Calendar, User, FileText, Trash2, ArrowUpRight, Upload, AlertCircle, Sparkles, Check, CheckCircle2,
+  ChevronRight, ChevronLeft, Loader2, Copy
 } from "lucide-react";
 
+const LIMIT = 50;
+
 interface RequestManagerProps {
-  solicitudes: Solicitud[];
   areasList: string[];
-  usersList: string[];
-  onAddSolicitud: (solicitud: NuevaSolicitudPayload & { files: File[] }) => Promise<void>;
-  onConvertToProject: (solicitudId: string) => Promise<void>;
+  usersList: CatalogUser[];
+  currentUserId: string | null;
+  onProjectCreated: (projectId: string) => void;
 }
 
-export default function RequestManager({ 
-  solicitudes, 
-  areasList, 
-  usersList, 
-  onAddSolicitud, 
-  onConvertToProject 
+export default function RequestManager({
+  areasList,
+  usersList,
+  currentUserId,
+  onProjectCreated
 }: RequestManagerProps) {
-  
+
   const [showForm, setShowForm] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedArea, setSelectedArea] = useState("Todas");
   const [selectedPriority, setSelectedPriority] = useState("Todas");
   const [selectedStatus, setSelectedStatus] = useState("Todos");
+  const [soloMias, setSoloMias] = useState(false);
   const [selectedSolicitud, setSelectedSolicitud] = useState<Solicitud | null>(null);
+
+  // Listado paginado en el servidor: ya no se trae toda la tabla a memoria.
+  const [items, setItems] = useState<Solicitud[]>([]);
+  const [count, setCount] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [loadingList, setLoadingList] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
 
   // Form State
   const [name, setName] = useState("");
   const [area, setArea] = useState(areasList[0] || "");
-  const [businessOwner, setBusinessOwner] = useState(usersList[0] || "");
-  const [requestLeader, setRequestLeader] = useState(usersList[0] || "");
+  const [businessOwner, setBusinessOwner] = useState(usersList[0]?.id || "");
+  const [requestLeader, setRequestLeader] = useState(usersList[0]?.id || "");
   const [priority, setPriority] = useState<PriorityType>("Media");
   const [objective, setObjective] = useState("");
   const [problemDescription, setProblemDescription] = useState("");
@@ -43,6 +53,45 @@ export default function RequestManager({
   const [converting, setConverting] = useState<string | null>(null);
   const [similares, setSimilares] = useState<ProyectoSimilar[]>([]);
   const [loadingSimilares, setLoadingSimilares] = useState(false);
+
+  // Búsqueda con debounce (mismo patrón que "proyectos similares" más abajo),
+  // para no disparar un request por cada tecla.
+  useEffect(() => {
+    const timeout = setTimeout(() => setDebouncedSearch(searchTerm), 450);
+    return () => clearTimeout(timeout);
+  }, [searchTerm]);
+
+  // Cualquier cambio de filtro vuelve a la primera página.
+  useEffect(() => {
+    setOffset(0);
+  }, [debouncedSearch, selectedArea, selectedPriority, selectedStatus, soloMias]);
+
+  const cargarSolicitudes = async () => {
+    setLoadingList(true);
+    setListError(null);
+    try {
+      const data = await api.solicitudes.list({
+        search: debouncedSearch || undefined,
+        area: selectedArea === "Todas" ? undefined : selectedArea,
+        priority: selectedPriority === "Todas" ? undefined : selectedPriority,
+        status: selectedStatus === "Todos" ? undefined : (selectedStatus === "Pendientes" ? "Pendiente" : "Convertido"),
+        mine: soloMias,
+        limit: LIMIT,
+        offset,
+      });
+      setItems(data.results);
+      setCount(data.count);
+    } catch {
+      setListError("No se pudieron cargar las solicitudes.");
+    } finally {
+      setLoadingList(false);
+    }
+  };
+
+  useEffect(() => {
+    cargarSolicitudes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch, selectedArea, selectedPriority, selectedStatus, soloMias, offset]);
 
   // Drag and Drop Ref
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -129,24 +178,26 @@ export default function RequestManager({
 
     setSubmitting(true);
     try {
-      await onAddSolicitud({
+      const creada = await api.solicitudes.create({
         name,
         area,
-        businessOwner,
-        requestLeader,
+        businessOwnerId: businessOwner || null,
+        requestLeaderId: requestLeader || null,
         priority,
         objective,
         problemDescription,
         benefitExpected,
         requiredDate,
-        files: attachments.map((a) => a.file)
       });
+      for (const a of attachments) {
+        await api.solicitudes.uploadAdjunto(creada.id, a.file);
+      }
 
       // Reset Form
       setName("");
       setArea(areasList[0] || "");
-      setBusinessOwner(usersList[0] || "");
-      setRequestLeader(usersList[0] || "");
+      setBusinessOwner(usersList[0]?.id || "");
+      setRequestLeader(usersList[0]?.id || "");
       setPriority("Media");
       setObjective("");
       setProblemDescription("");
@@ -155,6 +206,7 @@ export default function RequestManager({
       setAttachments([]);
       setSimilares([]);
       setShowForm(false);
+      await cargarSolicitudes();
     } catch (err) {
       alert("No se pudo registrar la solicitud. Intente nuevamente.");
     } finally {
@@ -165,27 +217,15 @@ export default function RequestManager({
   const handleConvert = async (solicitudId: string) => {
     setConverting(solicitudId);
     try {
-      await onConvertToProject(solicitudId);
+      const proyecto = await api.solicitudes.convertir(solicitudId);
+      await cargarSolicitudes();
+      onProjectCreated(proyecto.id);
     } catch (err) {
       alert("No se pudo convertir la solicitud a proyecto.");
     } finally {
       setConverting(null);
     }
   };
-
-  // Filter Logic
-  const filteredSolicitudes = solicitudes.filter((sol) => {
-    const matchesSearch = sol.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          sol.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          sol.objective.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesArea = selectedArea === "Todas" || sol.area === selectedArea;
-    const matchesPriority = selectedPriority === "Todas" || sol.priority === selectedPriority;
-    const matchesStatus = selectedStatus === "Todos" || 
-      (selectedStatus === "Pendientes" && sol.status === "Pendiente") ||
-      (selectedStatus === "Convertidas" && sol.status === "Convertido");
-    
-    return matchesSearch && matchesArea && matchesPriority && matchesStatus;
-  });
 
   const getPriorityBadgeClass = (p: PriorityType) => {
     switch (p) {
@@ -226,7 +266,7 @@ export default function RequestManager({
         </div>
 
         {/* Filters Grid */}
-        <div className="grid grid-cols-3 gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+        <div className="grid grid-cols-4 gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
           <div>
             <label className="block text-xs font-semibold text-slate-500 mb-1">Área Solicitante</label>
             <select 
@@ -269,17 +309,42 @@ export default function RequestManager({
               <option value="Convertidas">Convertidos a Proyecto</option>
             </select>
           </div>
+
+          {currentUserId && (
+            <div className="flex items-end pb-2">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 whitespace-nowrap cursor-pointer">
+                <input
+                  id="filter-request-mias"
+                  type="checkbox"
+                  checked={soloMias}
+                  onChange={(e) => setSoloMias(e.target.checked)}
+                  className="cursor-pointer"
+                />
+                Solo mías
+              </label>
+            </div>
+          )}
         </div>
 
         {/* Requests List */}
         <div className="space-y-3">
-          {filteredSolicitudes.length === 0 ? (
+          {loadingList ? (
+            <div className="bg-white p-12 text-center rounded-xl border border-slate-200 shadow-xs flex items-center justify-center gap-2 text-slate-400">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              Cargando solicitudes...
+            </div>
+          ) : listError ? (
+            <div className="bg-white p-12 text-center rounded-xl border border-red-200 shadow-xs">
+              <AlertCircle className="w-10 h-10 text-red-400 mx-auto mb-2" />
+              <p className="text-red-600 text-sm font-medium">{listError}</p>
+            </div>
+          ) : items.length === 0 ? (
             <div className="bg-white p-12 text-center rounded-xl border border-slate-200 shadow-xs">
               <FileText className="w-12 h-12 text-slate-300 mx-auto mb-3" />
               <p className="text-slate-500 text-sm font-medium">No se encontraron solicitudes con los filtros aplicados.</p>
             </div>
           ) : (
-            filteredSolicitudes.map((sol) => (
+            items.map((sol) => (
               <div 
                 key={sol.id} 
                 onClick={() => setSelectedSolicitud(sol)}
@@ -319,6 +384,33 @@ export default function RequestManager({
             ))
           )}
         </div>
+
+        {/* Paginación */}
+        {!loadingList && !listError && count > 0 && (
+          <div className="flex items-center justify-between bg-white px-4 py-2.5 rounded-xl border border-slate-200 shadow-xs text-xs text-slate-500">
+            <span>
+              Mostrando {offset + 1}–{Math.min(offset + LIMIT, count)} de {count}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setOffset((o) => Math.max(0, o - LIMIT))}
+                disabled={offset === 0}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-semibold"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Anterior
+              </button>
+              <button
+                onClick={() => setOffset((o) => o + LIMIT)}
+                disabled={offset + LIMIT >= count}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-semibold"
+              >
+                Siguiente
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       </div>
 
@@ -392,7 +484,7 @@ export default function RequestManager({
                     onChange={(e) => setBusinessOwner(e.target.value)}
                     className="w-full bg-slate-50 p-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                   >
-                    {usersList.map(u => <option key={u} value={u}>{u}</option>)}
+                    {usersList.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
                 </div>
                 <div>
@@ -403,7 +495,7 @@ export default function RequestManager({
                     onChange={(e) => setRequestLeader(e.target.value)}
                     className="w-full bg-slate-50 p-2.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                   >
-                    {usersList.map(u => <option key={u} value={u}>{u}</option>)}
+                    {usersList.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
                 </div>
               </div>
@@ -576,14 +668,14 @@ export default function RequestManager({
                   <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Responsable</span>
                   <span className="font-semibold text-slate-800 text-xs flex items-center gap-1">
                     <User className="w-3.5 h-3.5 text-slate-400" />
-                    {selectedSolicitud.businessOwner}
+                    {selectedSolicitud.businessOwnerName || "No asignado"}
                   </span>
                 </div>
                 <div className="mt-2">
                   <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Líder Técnico</span>
                   <span className="font-semibold text-slate-800 text-xs flex items-center gap-1">
                     <User className="w-3.5 h-3.5 text-slate-400" />
-                    {selectedSolicitud.requestLeader}
+                    {selectedSolicitud.requestLeaderName || "No asignado"}
                   </span>
                 </div>
               </div>

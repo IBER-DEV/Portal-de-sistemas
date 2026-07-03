@@ -8,4 +8,5 @@ urlpatterns = [
     path("me/", views.me),
     path("logout/", views.logout_view),
     path("calendar/eventos/", views.calendar_eventos),
+    path("calendar/eventos/<str:event_id>/", views.calendar_evento_detalle),
 ]

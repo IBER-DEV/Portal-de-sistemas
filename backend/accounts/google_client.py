@@ -7,6 +7,7 @@ dependencias nuevas por unas pocas llamadas HTTP bien documentadas.
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -27,6 +28,10 @@ SCOPES = f"openid email profile {CALENDAR_SCOPE}"
 CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504}
 INTENTOS_POR_DEFECTO = 3
 ESPERA_BASE_SEGUNDOS = 2
+
+# Coincide con TIME_ZONE en config/settings.py: los eventos que crea/edita la
+# app se interpretan en esta zona salvo que el llamador indique otra.
+ZONA_HORARIA_DEFECTO = "America/Bogota"
 
 
 class GoogleAuthError(Exception):
@@ -123,37 +128,43 @@ def fetch_userinfo(access_token: str) -> dict:
 
 def _normalizar_evento(item: dict) -> dict:
     inicio = item.get("start", {})
+    fin = item.get("end", {})
     return {
         "id": item.get("id", ""),
         "title": item.get("summary", "(Sin título)"),
         "start": inicio.get("dateTime") or inicio.get("date", ""),
+        "end": fin.get("dateTime") or fin.get("date", ""),
         "location": item.get("location", ""),
         "hangoutLink": item.get("hangoutLink", ""),
         "attendees": [a.get("email", "") for a in item.get("attendees", []) if a.get("email")],
     }
 
 
-def fetch_upcoming_events(
-    access_token: str, *, max_results: int = 10, timeout: int = 15, intentos: int = INTENTOS_POR_DEFECTO
-) -> list:
-    params = urllib.parse.urlencode(
-        {
-            "timeMin": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
-            "orderBy": "startTime",
-            "singleEvents": "true",
-            "maxResults": max_results,
-        }
-    )
-    url = f"{GOOGLE_CALENDAR_EVENTS_URL}?{params}"
+def _llamar_calendar_api(
+    method: str,
+    url: str,
+    access_token: str,
+    *,
+    body: dict | None = None,
+    timeout: int = 15,
+    intentos: int = INTENTOS_POR_DEFECTO,
+):
+    """POST/PATCH/GET/DELETE genérico contra la Calendar API, con el mismo
+    reintento ante fallas transitorias que ya usaba `fetch_upcoming_events`.
+    Devuelve el JSON decodificado, o None si la respuesta no trae cuerpo
+    (p.ej. un DELETE exitoso, que responde 204)."""
+    data_bytes = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Authorization": f"Bearer {access_token}"}
+    if data_bytes is not None:
+        headers["Content-Type"] = "application/json"
 
     ultimo_error: GoogleCalendarError | None = None
     for intento in range(1, intentos + 1):
-        req = urllib.request.Request(url, headers=headers)
+        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            return [_normalizar_evento(item) for item in data.get("items", [])]
+                crudo = resp.read()
+            return json.loads(crudo.decode("utf-8")) if crudo else None
         except urllib.error.HTTPError as exc:
             detalle = exc.read().decode("utf-8", errors="ignore")
             if exc.code not in CODIGOS_REINTENTABLES:
@@ -168,3 +179,104 @@ def fetch_upcoming_events(
             time.sleep(ESPERA_BASE_SEGUNDOS * intento)
 
     raise ultimo_error
+
+
+def fetch_upcoming_events(
+    access_token: str, *, max_results: int = 10, timeout: int = 15, intentos: int = INTENTOS_POR_DEFECTO
+) -> list:
+    params = urllib.parse.urlencode(
+        {
+            "timeMin": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+            "orderBy": "startTime",
+            "singleEvents": "true",
+            "maxResults": max_results,
+        }
+    )
+    url = f"{GOOGLE_CALENDAR_EVENTS_URL}?{params}"
+    data = _llamar_calendar_api("GET", url, access_token, timeout=timeout, intentos=intentos)
+    return [_normalizar_evento(item) for item in (data or {}).get("items", [])]
+
+
+def _normalizar_fecha_hora(valor: str) -> str:
+    """Completa los segundos si faltan.
+
+    El <input type="datetime-local"> del navegador manda "YYYY-MM-DDTHH:MM"
+    (sin segundos), pero Google Calendar exige RFC3339 completo y responde
+    400 Bad Request si faltan — de ahí que crear/editar un evento fallara.
+    """
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", valor):
+        return f"{valor}:00"
+    return valor
+
+
+def _bloque_fecha(valor: str) -> dict:
+    return {"dateTime": _normalizar_fecha_hora(valor), "timeZone": ZONA_HORARIA_DEFECTO}
+
+
+def create_event(
+    access_token: str,
+    *,
+    title: str,
+    start: str,
+    end: str,
+    description: str = "",
+    location: str = "",
+    attendees: list | None = None,
+    timeout: int = 15,
+    intentos: int = INTENTOS_POR_DEFECTO,
+) -> dict:
+    body = {
+        "summary": title,
+        "start": _bloque_fecha(start),
+        "end": _bloque_fecha(end),
+        "description": description,
+        "location": location,
+    }
+    if attendees:
+        body["attendees"] = [{"email": email} for email in attendees]
+    data = _llamar_calendar_api(
+        "POST", GOOGLE_CALENDAR_EVENTS_URL, access_token, body=body, timeout=timeout, intentos=intentos
+    )
+    return _normalizar_evento(data)
+
+
+def update_event(
+    access_token: str,
+    event_id: str,
+    *,
+    title: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    description: str | None = None,
+    location: str | None = None,
+    attendees: list | None = None,
+    timeout: int = 15,
+    intentos: int = INTENTOS_POR_DEFECTO,
+) -> dict:
+    # PATCH de Google Calendar solo reemplaza los campos incluidos en el
+    # cuerpo: se arma solo con lo que de verdad cambió, para no borrar campos
+    # que el formulario de edición no tocó.
+    body: dict = {}
+    if title is not None:
+        body["summary"] = title
+    if start is not None:
+        body["start"] = _bloque_fecha(start)
+    if end is not None:
+        body["end"] = _bloque_fecha(end)
+    if description is not None:
+        body["description"] = description
+    if location is not None:
+        body["location"] = location
+    if attendees is not None:
+        body["attendees"] = [{"email": email} for email in attendees]
+
+    url = f"{GOOGLE_CALENDAR_EVENTS_URL}/{event_id}"
+    data = _llamar_calendar_api("PATCH", url, access_token, body=body, timeout=timeout, intentos=intentos)
+    return _normalizar_evento(data)
+
+
+def delete_event(
+    access_token: str, event_id: str, *, timeout: int = 15, intentos: int = INTENTOS_POR_DEFECTO
+) -> None:
+    url = f"{GOOGLE_CALENDAR_EVENTS_URL}/{event_id}"
+    _llamar_calendar_api("DELETE", url, access_token, timeout=timeout, intentos=intentos)
