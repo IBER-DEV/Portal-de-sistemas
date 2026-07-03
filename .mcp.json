@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "cce": {
+      "command": "node",
+      "args": [
+        "/home/iber/.vscode/extensions/cce.cognitive-context-engine-0.2.0-beta/resources/mcp-server/index.mjs"
+      ],
+      "env": {
+        "CCE_DAEMON_URL": "http://127.0.0.1:8081"
+      }
+    }
+  }
+}

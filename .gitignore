@@ -1,0 +1,26 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+!backend/.env.example
+
+# Backend (Django)
+backend/venv/
+backend/db.sqlite3
+backend/media/
+backend/**/__pycache__/
+backend/**/migrations/__pycache__/
+agents/
+*agents/__pycache__/
+claude
+
+# Herramientas locales: cache/índices regenerables y config personal, no
+# artefactos del producto.
+.cce/
+.claude/settings.local.json
+.agents/skills/
+.claude/skills/

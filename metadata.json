@@ -1,0 +1,6 @@
+{
+  "name": "Gestión de Requisitos Tecnoglass",
+  "description": "Plataforma para estandarizar el proceso de levantamiento de requisitos y documentación funcional de software para el equipo de Sistemas de Tecnoglass.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
