@@ -24,6 +24,7 @@ ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 
 
 INSTALLED_APPS = [
+    "unfold",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -131,3 +132,8 @@ CSRF_TRUSTED_ORIGINS = [
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024  # 50MB para adjuntos (excel/pdf/imagenes)
 FILE_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
+
+UNFOLD = {
+    "SITE_TITLE": "Tecnoglass · Requisitos",
+    "SITE_HEADER": "Tecnoglass · Requisitos",
+}

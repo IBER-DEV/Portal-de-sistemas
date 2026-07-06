@@ -1,5 +1,5 @@
 from django.contrib import admin
-from django.contrib.contenttypes.admin import GenericTabularInline
+from unfold.admin import GenericTabularInline, ModelAdmin
 
 from .models import Adjunto, Proyecto, Solicitud
 
@@ -10,7 +10,7 @@ class AdjuntoInline(GenericTabularInline):
 
 
 @admin.register(Solicitud)
-class SolicitudAdmin(admin.ModelAdmin):
+class SolicitudAdmin(ModelAdmin):
     list_display = ["code", "name", "area", "priority", "status", "date_requested"]
     list_filter = ["status", "priority", "area"]
     search_fields = ["code", "name"]
@@ -18,7 +18,7 @@ class SolicitudAdmin(admin.ModelAdmin):
 
 
 @admin.register(Proyecto)
-class ProyectoAdmin(admin.ModelAdmin):
+class ProyectoAdmin(ModelAdmin):
     list_display = ["code", "name", "status", "priority", "date_modified"]
     list_filter = ["status", "priority"]
     search_fields = ["code", "name"]
